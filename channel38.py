@@ -114,8 +114,20 @@ def find_keyboard_devices():
     # hardcoding device paths (remote controls split across several
     # /dev/input nodes, node numbers aren't stable across reboots).
     devices = []
+    # SPLITTER screen N (2026-11-28): STRINGS_INPUT names the one relay
+    # keyboard that screen's STRINGS types into -- read only that, and grab
+    # it so the app on the other HDMI port never sees those keys.
+    only = os.environ.get("STRINGS_INPUT")
     for path in evdev.list_devices():
         dev = evdev.InputDevice(path)
+        if only:
+            if dev.name == only:
+                try:
+                    dev.grab()
+                except OSError:
+                    pass
+                devices.append(dev)
+            continue
         if dev.capabilities().get(ecodes.EV_KEY):
             devices.append(dev)
     if not devices:
@@ -128,6 +140,17 @@ def find_keyboard_devices():
         # remote attached is unaffected.
         print("No keyboard input device found -- running headless/unattended.", file=sys.stderr)
     return devices
+
+
+def splitter_screen():
+    """SPLITTER (2026-11-28): on a Pi 5's second HDMI port, STRINGS sets
+    SPLITTER_SCREEN to a JSON (path/width/height/bpp/stride) describing the
+    shared-memory screen to draw into instead of /dev/fb0. None otherwise."""
+    path = os.environ.get("SPLITTER_SCREEN")
+    if not path:
+        return None
+    import json
+    return json.loads(Path(path).read_text())
 
 
 class FrameBuffer:
@@ -143,10 +166,15 @@ class FrameBuffer:
         import numpy as np
 
         self._np = np
-        sys_dir = Path("/sys/class/graphics") / Path(dev).name
-        self.width, self.height = (int(x) for x in (sys_dir / "virtual_size").read_text().split(","))
-        self.bpp = int((sys_dir / "bits_per_pixel").read_text())
-        self.stride = int((sys_dir / "stride").read_text())
+        split = splitter_screen()
+        if split:
+            dev = split["path"]
+            self.width, self.height, self.bpp = split["width"], split["height"], split["bpp"]
+        else:
+            sys_dir = Path("/sys/class/graphics") / Path(dev).name
+            self.width, self.height = (int(x) for x in (sys_dir / "virtual_size").read_text().split(","))
+            self.bpp = int((sys_dir / "bits_per_pixel").read_text())
+        self.stride = split["stride"] if split else int((sys_dir / "stride").read_text())
         self.bypp = self.bpp // 8
         self.row_bytes = self.width * self.bypp
         size = self.stride * self.height
