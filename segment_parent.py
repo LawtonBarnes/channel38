@@ -45,7 +45,15 @@ class SegmentParent(ABC):
         # Returns whether or not we need to refresh the data.
         # Depends on 'data', if it is not None, having a 'fetched_on' value
         # representing the datetime of most-recent refresh.
-        return self.data is None or dt.datetime.now() - self.data['fetched_on'] >= self.refresh
+        if self.data is None:
+            return True
+        # A failed fetch leaves a '*** ... Unavailable ***' placeholder.
+        # Retry it on the next lap instead of holding it for the full
+        # refresh window (one network blip used to stick for an hour).
+        for item in self.data.get('items') or []:
+            if isinstance(item, dict) and 'Unavailable ***' in str(item.get('headline', '')):
+                return True
+        return dt.datetime.now() - self.data['fetched_on'] >= self.refresh
 
 
     @classmethod
